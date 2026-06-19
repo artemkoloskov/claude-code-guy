@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Claude Code</title>
+<style>
+  :root { --orange:#d97757; }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { height:100%; }
+  body {
+    position:fixed; inset:0;
+    font-family:"SF Mono",ui-monospace,Menlo,Consolas,monospace;
+    background:
+      radial-gradient(120% 90% at 50% 38%, rgba(217,119,87,0.16), transparent 60%),
+      radial-gradient(140% 120% at 50% 50%, #1b1714, #0b0a09 75%);
+    color:#e8ded7; overflow:hidden; overscroll-behavior:none;
+    -webkit-user-select:none; user-select:none; -webkit-tap-highlight-color:transparent;
+  }
+  canvas { position:fixed; inset:0; width:100%; height:100%; display:block; image-rendering:pixelated; cursor:pointer; touch-action:none; }
+  .prompt {
+    position:fixed; left:50%; bottom:52px; transform:translateX(-50%);
+    display:flex; align-items:center; gap:10px;
+    font-size:18px; letter-spacing:.5px;
+    padding:10px 18px; border-radius:999px;
+    background:rgba(20,16,14,0.55); backdrop-filter:blur(4px);
+    border:1px solid rgba(217,119,87,0.28);
+    box-shadow:inset 0 0 40px rgba(217,119,87,0.08);
+    pointer-events:none;
+  }
+  .chev { color:var(--orange); font-weight:700; }
+  .cmd { color:#f0e7e0; }
+  .cursor {
+    width:9px; height:19px; background:var(--orange);
+    display:inline-block; border-radius:1px;
+    animation:blink 1.05s steps(1) infinite;
+  }
+  @keyframes blink { 0%,50%{opacity:1} 50.01%,100%{opacity:0} }
+  .hint {
+    position:fixed; left:50%; bottom:22px; transform:translateX(-50%);
+    font-size:12px; color:#6b615a; letter-spacing:.4px; white-space:nowrap; pointer-events:none;
+  }
+</style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div class="prompt">
+    <span>🚀</span><span class="chev">❯</span>
+    <span class="cmd">claude</span><span class="cursor"></span>
+  </div>
+  <div class="hint" id="hint">move&nbsp;·&nbsp;WASD or arrows&nbsp;&nbsp;·&nbsp;&nbsp;jump&nbsp;·&nbsp;space or click</div>
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+
+  let W = 0, H = 0, rectLeft = 0, rectTop = 0;
+  function resize() {
+    const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = W * dpr; canvas.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    const r = canvas.getBoundingClientRect();
+    rectLeft = r.left; rectTop = r.top;
+    jumpBtn.x = W - 78; jumpBtn.y = H - 108;
+    clampPos();
+  }
+
+  const S = 16;
+  const BODY = [
+    "   TTTTTTTTTT   ",
+    "  MMMMMMMMMMMM  ",
+    "  MMMMMMMMMMMM  ",
+    "  MMMMMMMMMMMM  ",
+    "MMMMMMMMMMMMMMMM",
+    "MMMMMMMMMMMMMMMM",
+    "  MMMMMMMMMMMM  ",
+    "  MMMMMMMMMMMM  ",
+    "  MMMMMMMMMMMM  ",
+    "   f f    f f   ",
+  ];
+  const COLS = BODY[0].length, ROWS = BODY.length;
+  const artW = COLS * S, artH = ROWS * S;
+  const legRow = ROWS - 1;
+  const EYE_COLS = [4, 10];
+
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const byte = (n) => Math.round(clamp(n, 0, 255));
+  const TAU = Math.PI * 2;
+
+  const SKIN_R = 206, SKIN_G = 115, SKIN_B = 86;
+  const shade = (m) => `rgb(${byte(SKIN_R * m)},${byte(SKIN_G * m)},${byte(SKIN_B * m)})`;
+  const limbColor = shade(0.80);
+  const topColor = `rgb(${byte(SKIN_R * 0.66)},${byte(SKIN_G * 0.6)},${byte(SKIN_B * 0.54)})`;
+  const CELL_COLOR = BODY.map((row, r) => [...row].map((m, c) => {
+    if (m === ' ') return null;
+    if (m === 'T') return topColor;
+    if (m === 'f') return limbColor;
+    const v = r / (ROWS - 1);
+    return shade((1.09 - v * 0.22) * (1 + (1 - c / (COLS - 1)) * 0.03));
+  }));
+
+  let gx = 0, gy = 0;
+  function clampPos() {
+    gx = clamp(gx, artW / 2 + 6, Math.max(artW / 2 + 6, W - artW / 2 - 6));
+    gy = clamp(gy, artH + 6, Math.max(artH + 6, H - 12));
+  }
+
+  let pointerX = 0, pointerY = 0;
+  canvas.addEventListener('mousemove', (e) => {
+    pointerX = e.clientX - rectLeft;
+    pointerY = e.clientY - rectTop;
+  });
+  canvas.addEventListener('click', () => { if (hopStart === null) hopStart = lastT; });
+
+  const keys = new Set();
+  const HANDLED = new Set(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','KeyW','KeyA','KeyS','KeyD','Space']);
+  window.addEventListener('keydown', (e) => {
+    if (!HANDLED.has(e.code)) return;
+    e.preventDefault();
+    if (e.code === 'Space') { if (hopStart === null) hopStart = lastT; return; }
+    keys.add(e.code);
+  });
+  window.addEventListener('keyup', (e) => keys.delete(e.code));
+  window.addEventListener('blur', () => keys.clear());
+
+  const TOUCH = matchMedia('(pointer: coarse)').matches || ('ontouchstart' in window);
+  const JOY_R = 52, JUMP_R = 40, JUMP_PAD = 18, HOP_SQUASH = 0.16;
+  let joyId = null, joyOX = 0, joyOY = 0, joyX = 0, joyY = 0, joyActive = false;
+  let jumpId = null, jumpFlash = null;
+  const jumpBtn = { x: 0, y: 0, r: JUMP_R };
+  const touchXY = (touch) => [touch.clientX - rectLeft, touch.clientY - rectTop];
+  const forEachTouch = (e, fn) => { for (let i = 0; i < e.changedTouches.length; i++) fn(e.changedTouches[i]); };
+  canvas.addEventListener('touchstart', (e) => {
+    e.preventDefault();
+    forEachTouch(e, (touch) => {
+      const [x, y] = touchXY(touch);
+      if (jumpId === null && Math.hypot(x - jumpBtn.x, y - jumpBtn.y) < jumpBtn.r + JUMP_PAD) {
+        jumpId = touch.identifier; jumpFlash = lastT;
+        if (hopStart === null) hopStart = lastT;
+      } else if (joyId === null) {
+        joyId = touch.identifier; joyOX = x; joyOY = y; joyX = 0; joyY = 0; joyActive = true;
+      }
+    });
+  }, { passive: false });
+  canvas.addEventListener('touchmove', (e) => {
+    e.preventDefault();
+    forEachTouch(e, (touch) => {
+      if (touch.identifier !== joyId) return;
+      const [x, y] = touchXY(touch);
+      let dx = x - joyOX, dy = y - joyOY;
+      const d = Math.hypot(dx, dy);
+      if (d > JOY_R) { dx = dx / d * JOY_R; dy = dy / d * JOY_R; }
+      joyX = dx / JOY_R; joyY = dy / JOY_R;
+    });
+  }, { passive: false });
+  const endTouch = (e) => {
+    e.preventDefault();
+    forEachTouch(e, (touch) => {
+      if (touch.identifier === joyId) { joyId = null; joyActive = false; joyX = 0; joyY = 0; }
+      if (touch.identifier === jumpId) { jumpId = null; }
+    });
+  };
+  canvas.addEventListener('touchend', endTouch, { passive: false });
+  canvas.addEventListener('touchcancel', endTouch, { passive: false });
+
+  let blinkUntil = 0, nextBlink = 1500;
+  let hopStart = null, nextHop = 4200;
+  let walkPhase = 0, lastT = 0, prevT = 0;
+
+  function drawControls(t) {
+    if (joyActive) {
+      ctx.save();
+      ctx.lineWidth = 2;
+      ctx.fillStyle = 'rgba(232,222,215,0.05)';
+      ctx.strokeStyle = 'rgba(232,222,215,0.22)';
+      ctx.beginPath(); ctx.arc(joyOX, joyOY, JOY_R, 0, TAU); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = 'rgba(217,119,87,0.5)';
+      ctx.strokeStyle = 'rgba(217,119,87,0.85)';
+      ctx.beginPath(); ctx.arc(joyOX + joyX * JOY_R, joyOY + joyY * JOY_R, 22, 0, TAU); ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+    const pressed = jumpId !== null || (jumpFlash !== null && t - jumpFlash < 150);
+    ctx.save();
+    ctx.lineWidth = 2;
+    ctx.fillStyle = `rgba(217,119,87,${pressed ? 0.34 : 0.13})`;
+    ctx.strokeStyle = `rgba(217,119,87,${pressed ? 0.95 : 0.5})`;
+    ctx.beginPath(); ctx.arc(jumpBtn.x, jumpBtn.y, jumpBtn.r, 0, TAU); ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = `rgba(245,238,233,${pressed ? 1 : 0.82})`;
+    ctx.lineWidth = 3; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(jumpBtn.x - 12, jumpBtn.y + 5);
+    ctx.lineTo(jumpBtn.x, jumpBtn.y - 9);
+    ctx.lineTo(jumpBtn.x + 12, jumpBtn.y + 5);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function draw(t) {
+    lastT = t;
+    const dt = prevT ? clamp((t - prevT) / 1000, 0, 0.05) : 0;
+    prevT = t;
+    ctx.clearRect(0, 0, W, H);
+
+    let inX = (keys.has('ArrowRight') || keys.has('KeyD') ? 1 : 0) - (keys.has('ArrowLeft') || keys.has('KeyA') ? 1 : 0);
+    let inY = (keys.has('ArrowDown') || keys.has('KeyS') ? 1 : 0) - (keys.has('ArrowUp') || keys.has('KeyW') ? 1 : 0);
+    if (joyActive) { inX += joyX; inY += joyY; }
+    let mag = Math.hypot(inX, inY);
+    const moving = mag > 0.09;
+    if (mag > 1) { inX /= mag; inY /= mag; mag = 1; }
+    const SPEED = 240;
+    gx += inX * SPEED * dt;
+    gy += inY * SPEED * dt;
+    clampPos();
+    const ndx = moving ? inX / mag : 0;
+    const ndy = moving ? inY / mag : 0;
+    if (moving) walkPhase += dt * (7 + 6 * mag);
+
+    let bob = 0, hopY = 0, squashX = 1, squashY = 1;
+    if (hopStart !== null) {
+      const p = (t - hopStart) / 620;
+      if (p >= 1) {
+        hopStart = null;
+      } else {
+        hopY = -Math.sin(p * Math.PI) * 70;
+        if (p < HOP_SQUASH) { const k = p / HOP_SQUASH; squashY = lerp(0.82, 1.06, k); squashX = lerp(1.16, 0.96, k); }
+        else if (p > 1 - HOP_SQUASH) { const k = (p - (1 - HOP_SQUASH)) / HOP_SQUASH; squashY = lerp(1.06, 0.82, k); squashX = lerp(0.96, 1.16, k); }
+        else { squashY = 1.06; squashX = 0.96; }
+      }
+    }
+    if (hopStart === null) {
+      if (moving) {
+        bob = -Math.abs(Math.sin(walkPhase)) * 4;
+        squashX = 1 + Math.sin(walkPhase) * 0.03;
+        squashY = 1 - Math.sin(walkPhase) * 0.03;
+      } else {
+        const breathe = Math.sin(t / 650);
+        bob = breathe * 4;
+        squashX = 1 - breathe * 0.025;
+        squashY = 1 + breathe * 0.03;
+      }
+    }
+    const totalY = bob + hopY;
+
+    if (t > nextBlink) { blinkUntil = t + (Math.random() < 0.3 ? 330 : 150); nextBlink = t + 2200 + Math.random() * 3200; }
+    if (t > nextHop && hopStart === null && !moving) { hopStart = t; nextHop = t + 4500 + Math.random() * 6000; }
+    const isBlinking = t < blinkUntil;
+
+    const cellW = S * squashX, cellH = S * squashY;
+    const drawW = artW * squashX, drawH = artH * squashY;
+    const originX = gx - drawW / 2;
+    const originY = gy - drawH + totalY;
+
+    const lift = clamp(-totalY / 70, 0, 1);
+    ctx.save();
+    ctx.globalAlpha = 0.30 * (1 - lift * 0.55);
+    ctx.fillStyle = '#000';
+    ctx.beginPath();
+    ctx.ellipse(gx, gy + 6, artW * 0.42 * (1 - lift * 0.45), 12 * (1 - lift * 0.3), 0, 0, TAU);
+    ctx.fill();
+    ctx.restore();
+
+    const pw = Math.ceil(cellW) + 0.5, ph = Math.ceil(cellH) + 0.5;
+    for (let r = 0; r < ROWS; r++) {
+      const row = CELL_COLOR[r];
+      const stepping = moving && r === legRow;
+      for (let c = 0; c < COLS; c++) {
+        const color = row[c];
+        if (color === null) continue;
+        ctx.fillStyle = color;
+        const yoff = stepping ? Math.sin(walkPhase + (c < COLS / 2 ? 0 : Math.PI)) * 5 : 0;
+        ctx.fillRect(Math.round(originX + c * cellW), Math.round(originY + r * cellH + yoff), pw, ph);
+      }
+    }
+
+    const eyeCenterY = originY + 4 * cellH;
+    let edx, edy;
+    if (moving) {
+      edx = ndx * S * 0.4;
+      edy = ndy * S * 0.35;
+    } else {
+      edx = clamp((pointerX - gx) / 120, -1, 1) * S * 0.4;
+      edy = clamp((pointerY - eyeCenterY) / 120, -1, 1) * S * 0.35;
+    }
+    const eyeW = 2 * cellW, eyeH = 2 * cellH;
+    for (let i = 0; i < EYE_COLS.length; i++) {
+      const x = Math.round(originX + EYE_COLS[i] * cellW + edx);
+      if (isBlinking) {
+        ctx.fillStyle = '#241f1d';
+        ctx.fillRect(x, Math.round(eyeCenterY - cellH * 0.22), Math.ceil(eyeW), Math.ceil(cellH * 0.5));
+      } else {
+        const y = Math.round(eyeCenterY - cellH + edy);
+        ctx.fillStyle = '#241f1d';
+        ctx.fillRect(x, y, Math.ceil(eyeW), Math.ceil(eyeH));
+        ctx.fillStyle = 'rgba(255,244,238,0.85)';
+        ctx.fillRect(x + Math.round(cellW * 0.2), y + Math.round(cellH * 0.2), Math.ceil(cellW * 0.5), Math.ceil(cellH * 0.5));
+      }
+    }
+
+    if (TOUCH) drawControls(t);
+
+    requestAnimationFrame(draw);
+  }
+
+  window.addEventListener('resize', resize);
+  resize();
+  gx = W / 2; gy = H * 0.62; clampPos();
+  pointerX = gx; pointerY = gy - artH / 2;
+  if (TOUCH) document.getElementById('hint').textContent = 'drag to walk  ·  tap the ⌃ button to jump';
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>
